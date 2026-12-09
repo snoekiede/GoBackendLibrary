@@ -109,16 +109,10 @@ const listBooks = `-- name: ListBooks :many
 SELECT id, title, author, description, year_of_publication, created_at, updated_at, available, deleted_at FROM books
 WHERE deleted_at IS NULL
 ORDER BY id
-LIMIT $1 OFFSET $2
 `
 
-type ListBooksParams struct {
-	Limit  int32 `json:"limit"`
-	Offset int32 `json:"offset"`
-}
-
-func (q *Queries) ListBooks(ctx context.Context, arg ListBooksParams) ([]Book, error) {
-	rows, err := q.db.Query(ctx, listBooks, arg.Limit, arg.Offset)
+func (q *Queries) ListBooks(ctx context.Context) ([]Book, error) {
+	rows, err := q.db.Query(ctx, listBooks)
 	if err != nil {
 		return nil, err
 	}

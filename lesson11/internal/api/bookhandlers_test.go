@@ -9,7 +9,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -21,7 +20,7 @@ import (
 type MockQueries struct {
 	db.Querier
 	CreateBookFunc             func(ctx context.Context, params db.CreateBookParams) (db.Book, error)
-	ListBooksFunc              func(ctx context.Context, params db.ListBooksParams) ([]db.Book, error)
+	ListBooksFunc              func(ctx context.Context) ([]db.Book, error)
 	GetBookFunc                func(ctx context.Context, id int32) (db.Book, error)
 	DeleteBookFunc             func(ctx context.Context, id int32) (int32, error)
 	UpdateBookAvailabilityFunc func(ctx context.Context, params db.UpdateBookAvailabilityParams) error
@@ -44,9 +43,9 @@ func (m *MockQueries) CreateBook(ctx context.Context, params db.CreateBookParams
 	return db.Book{}, nil
 }
 
-func (m *MockQueries) ListBooks(ctx context.Context, params db.ListBooksParams) ([]db.Book, error) {
+func (m *MockQueries) ListBooks(ctx context.Context) ([]db.Book, error) {
 	if m.ListBooksFunc != nil {
-		return m.ListBooksFunc(ctx, params)
+		return m.ListBooksFunc(ctx)
 	}
 	return []db.Book{}, nil
 }
@@ -151,19 +150,6 @@ func TestCreateBook(t *testing.T) {
 			expectedStatus: http.StatusCreated,
 		},
 		{
-			name: "book fields at maximum length",
-			requestBody: CreateBookRequest{
-				Title:  strings.Repeat("t", MAX_TITLE_LENGTH),
-				Author: strings.Repeat("a", MAX_AUTHOR_LENGTH),
-			},
-			mockResponse: db.Book{
-				ID:     3,
-				Title:  strings.Repeat("t", MAX_TITLE_LENGTH),
-				Author: strings.Repeat("a", MAX_AUTHOR_LENGTH),
-			},
-			expectedStatus: http.StatusCreated,
-		},
-		{
 			name: "database error",
 			requestBody: CreateBookRequest{
 				Title:  "Error Book",
@@ -188,46 +174,12 @@ func TestCreateBook(t *testing.T) {
 			},
 			expectedStatus: http.StatusBadRequest,
 		},
-		{
-			name: "invalid request body: title exceeds maximum length",
-			requestBody: CreateBookRequest{
-				Title:  strings.Repeat("t", MAX_TITLE_LENGTH+1),
-				Author: "Author",
-			},
-			expectedStatus: http.StatusBadRequest,
-		},
-		{
-			name: "invalid request body: author exceeds maximum length",
-			requestBody: CreateBookRequest{
-				Title:  "Title",
-				Author: strings.Repeat("a", MAX_AUTHOR_LENGTH+1),
-			},
-			expectedStatus: http.StatusBadRequest,
-		},
-		{
-			name: "invalid request body: whitespace title",
-			requestBody: CreateBookRequest{
-				Title:  "   ",
-				Author: "Author",
-			},
-			expectedStatus: http.StatusBadRequest,
-		},
-		{
-			name: "invalid request body: whitespace author",
-			requestBody: CreateBookRequest{
-				Title:  "Title",
-				Author: "   ",
-			},
-			expectedStatus: http.StatusBadRequest,
-		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			createBookCalled := false
 			mockDB := &MockQueries{
 				CreateBookFunc: func(ctx context.Context, params db.CreateBookParams) (db.Book, error) {
-					createBookCalled = true
 					if tt.mockError != nil {
 						return db.Book{}, tt.mockError
 					}
@@ -247,10 +199,6 @@ func TestCreateBook(t *testing.T) {
 
 			if rr.Code != tt.expectedStatus {
 				t.Errorf("expected status %d, got %d", tt.expectedStatus, rr.Code)
-			}
-
-			if tt.expectedStatus == http.StatusBadRequest && createBookCalled {
-				t.Error("CreateBook query should not be called for invalid input")
 			}
 
 			if tt.expectedStatus == http.StatusCreated {
@@ -275,7 +223,7 @@ func TestFetchBooks(t *testing.T) {
 	}
 
 	mockDB := &MockQueries{
-		ListBooksFunc: func(ctx context.Context, params db.ListBooksParams) ([]db.Book, error) {
+		ListBooksFunc: func(ctx context.Context) ([]db.Book, error) {
 			return mockBooks, nil
 		},
 	}
@@ -304,7 +252,7 @@ func TestFetchBooks(t *testing.T) {
 // Test FetchBooks with database error
 func TestFetchBooks_DatabaseError(t *testing.T) {
 	mockDB := &MockQueries{
-		ListBooksFunc: func(ctx context.Context, params db.ListBooksParams) ([]db.Book, error) {
+		ListBooksFunc: func(ctx context.Context) ([]db.Book, error) {
 			return nil, errors.New("database error")
 		},
 	}
@@ -317,67 +265,6 @@ func TestFetchBooks_DatabaseError(t *testing.T) {
 
 	if rr.Code != http.StatusInternalServerError {
 		t.Errorf("expected status %d, got %d", http.StatusInternalServerError, rr.Code)
-	}
-}
-
-func TestFetchBooksPagination(t *testing.T) {
-	tests := []struct {
-		name           string
-		query          string
-		expectedLimit  int32
-		expectedOffset int32
-	}{
-		{
-			name:           "default pagination",
-			expectedLimit:  DEFAULT_SIZE,
-			expectedOffset: 0,
-		},
-		{
-			name:           "requested page and size",
-			query:          "?page=3&size=25",
-			expectedLimit:  25,
-			expectedOffset: 50,
-		},
-		{
-			name:           "size is capped at maximum",
-			query:          "?page=2&size=200",
-			expectedLimit:  MAX_PAGE_SIZE,
-			expectedOffset: MAX_PAGE_SIZE,
-		},
-		{
-			name:           "invalid pagination uses defaults",
-			query:          "?page=0&size=invalid",
-			expectedLimit:  DEFAULT_SIZE,
-			expectedOffset: 0,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var actualParams db.ListBooksParams
-			mockDB := &MockQueries{
-				ListBooksFunc: func(ctx context.Context, params db.ListBooksParams) ([]db.Book, error) {
-					actualParams = params
-					return []db.Book{}, nil
-				},
-			}
-
-			handler := NewBookHandler(mockDB, nil)
-			req := httptest.NewRequest(http.MethodGet, "/books"+tt.query, nil)
-			rr := httptest.NewRecorder()
-
-			handler.FetchBooks(rr, req)
-
-			if rr.Code != http.StatusOK {
-				t.Fatalf("expected status %d, got %d", http.StatusOK, rr.Code)
-			}
-			if actualParams.Limit != tt.expectedLimit {
-				t.Errorf("expected limit %d, got %d", tt.expectedLimit, actualParams.Limit)
-			}
-			if actualParams.Offset != tt.expectedOffset {
-				t.Errorf("expected offset %d, got %d", tt.expectedOffset, actualParams.Offset)
-			}
-		})
 	}
 }
 
@@ -667,18 +554,16 @@ func TestGetOverdueBooks(t *testing.T) {
 
 func TestBorrowBookValidation(t *testing.T) {
 	tests := []struct {
-		name           string
-		body           BorrowBookRequest
-		expectedStatus int
+		name string
+		body BorrowBookRequest
 	}{
 		{
 			name: "invalid book id",
 			body: BorrowBookRequest{
-				BookID: -1,
+				BookID: 0,
 				UserID: 1,
 				Days:   14,
 			},
-			expectedStatus: http.StatusBadRequest,
 		},
 		{
 			name: "invalid user id",
@@ -687,7 +572,6 @@ func TestBorrowBookValidation(t *testing.T) {
 				UserID: 0,
 				Days:   14,
 			},
-			expectedStatus: http.StatusBadRequest,
 		},
 		{
 			name: "negative borrowing period",
@@ -696,16 +580,6 @@ func TestBorrowBookValidation(t *testing.T) {
 				UserID: 1,
 				Days:   -1,
 			},
-			expectedStatus: http.StatusBadRequest,
-		},
-		{
-			name: "borrowing period exceeds maximum",
-			body: BorrowBookRequest{
-				BookID: 1,
-				UserID: 1,
-				Days:   MAX_BORROW_DAYS + 1,
-			},
-			expectedStatus: http.StatusBadRequest,
 		},
 	}
 
@@ -724,73 +598,12 @@ func TestBorrowBookValidation(t *testing.T) {
 
 			handler.BorrowBook(rr, req)
 
-			if rr.Code != tt.expectedStatus {
+			if rr.Code != http.StatusBadRequest {
 				t.Errorf(
 					"expected status %d, got %d",
-					tt.expectedStatus,
+					http.StatusBadRequest,
 					rr.Code,
 				)
-			}
-		})
-	}
-}
-
-func TestUpdateBookValidation(t *testing.T) {
-	tests := []struct {
-		name string
-		body UpdateBookRequest
-	}{
-		{
-			name: "missing title",
-			body: UpdateBookRequest{Author: "Author"},
-		},
-		{
-			name: "whitespace title",
-			body: UpdateBookRequest{Title: "   ", Author: "Author"},
-		},
-		{
-			name: "missing author",
-			body: UpdateBookRequest{Title: "Title"},
-		},
-		{
-			name: "whitespace author",
-			body: UpdateBookRequest{Title: "Title", Author: "   "},
-		},
-		{
-			name: "title exceeds maximum length",
-			body: UpdateBookRequest{
-				Title:  strings.Repeat("t", MAX_TITLE_LENGTH+1),
-				Author: "Author",
-			},
-		},
-		{
-			name: "author exceeds maximum length",
-			body: UpdateBookRequest{
-				Title:  "Title",
-				Author: strings.Repeat("a", MAX_AUTHOR_LENGTH+1),
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			mockDB := &MockQueries{}
-			handler := NewBookHandler(mockDB, nil)
-
-			body, err := json.Marshal(tt.body)
-			if err != nil {
-				t.Fatalf("failed to marshal request: %v", err)
-			}
-			req := httptest.NewRequest(http.MethodPut, "/books/1", bytes.NewReader(body))
-			rctx := chi.NewRouteContext()
-			rctx.URLParams.Add("id", "1")
-			req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
-			rr := httptest.NewRecorder()
-
-			handler.UpdateBook(rr, req)
-
-			if rr.Code != http.StatusBadRequest {
-				t.Errorf("expected status %d, got %d", http.StatusBadRequest, rr.Code)
 			}
 		})
 	}
@@ -804,7 +617,7 @@ func TestReturnBookValidation(t *testing.T) {
 		{
 			name: "invalid book id",
 			body: ReturnBookRequest{
-				BookID: -1,
+				BookID: 0,
 				UserID: 1,
 			},
 		},

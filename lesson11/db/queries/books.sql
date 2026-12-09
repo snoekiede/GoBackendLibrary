@@ -11,8 +11,7 @@ WHERE id = $1 AND deleted_at IS NULL;
 -- name: ListBooks :many
 SELECT * FROM books
 WHERE deleted_at IS NULL
-ORDER BY id
-LIMIT $1 OFFSET $2;
+ORDER BY id;
 
 
 -- name: UpdateBook :one

@@ -3,10 +3,10 @@ package api
 import (
 	"bookbackend/internal/api/models"
 	db "bookbackend/internal/database"
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
-	"net/mail"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -14,30 +14,13 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-const (
-	MAX_NAME_LENGTH  = 255
-	MAX_EMAIL_LENGTH = 255
-)
-
 func validateUser(name, email string) error {
 	if strings.TrimSpace(name) == "" {
 		return errors.New("name is required")
 	}
-	if len(name) > MAX_NAME_LENGTH {
-		return errors.New("name cannot exceed maximum length")
-	}
 	if strings.TrimSpace(email) == "" {
 		return errors.New("email is required")
 	}
-	if len(email) > MAX_EMAIL_LENGTH {
-		return errors.New("email cannot exceed maximum length")
-	}
-	addr, err := mail.ParseAddress(email)
-
-	if err != nil || addr.Address != email {
-		return errors.New("invalid email format")
-	}
-
 	return nil
 }
 
@@ -82,7 +65,9 @@ func NewUserHandler(queries db.Querier) *UserHandler {
 func (handler *UserHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 	var req CreateUserRequest
 
-	if !decodeJSON(w, r, &req) {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		log.Printf("Error decoding request body: %v", err)
+		writeError(w, http.StatusBadRequest, "Invalid request payload")
 		return
 	}
 	if err := req.Validate(); err != nil {
@@ -113,18 +98,11 @@ func (handler *UserHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 // @Tags users
 // @Accept json
 // @Produce json
-// @Param page query int false "Page number (default: 1)"
-// @Param size query int false "Number of users per page (default: 10, maximum: 100)"
 // @Success 200 {array} models.UserResponse
 // @Failure 500 {object} models.ErrorResponse
 // @Router /users [get]
 func (handler *UserHandler) FetchAllUsers(w http.ResponseWriter, r *http.Request) {
-	page, size := parsePageAndSize(r)
-	users, err := handler.queries.ListUsers(r.Context(), db.ListUsersParams{
-		Limit:  size,
-		Offset: (page - 1) * size,
-	})
-
+	users, err := handler.queries.ListUsers(r.Context())
 	if err != nil {
 		log.Printf("Error fetching users: %v", err)
 		writeError(w, http.StatusInternalServerError, "Failed to fetch users")
@@ -196,7 +174,9 @@ func (handler *UserHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req UpdateUserRequest
-	if !decodeJSON(w, r, &req) {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		log.Printf("Error decoding request body: %v", err)
+		writeError(w, http.StatusBadRequest, "Invalid request payload")
 		return
 	}
 

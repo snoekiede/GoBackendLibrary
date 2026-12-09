@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -14,12 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
-)
-
-const (
-	MAX_BORROW_DAYS   = 30
-	MAX_AUTHOR_LENGTH = 255
-	MAX_TITLE_LENGTH  = 255
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type CreateBookRequest struct {
@@ -48,14 +44,8 @@ func validateBook(title, author string) error {
 	if strings.TrimSpace(title) == "" {
 		return errors.New("title is required")
 	}
-	if len(title) > MAX_TITLE_LENGTH {
-		return errors.New("title cannot exceed maximum length")
-	}
 	if strings.TrimSpace(author) == "" {
 		return errors.New("author is required")
-	}
-	if len(author) > MAX_AUTHOR_LENGTH {
-		return errors.New("author cannot exceed maximum length")
 	}
 	return nil
 }
@@ -84,10 +74,6 @@ func (r BorrowBookRequest) Validate() error {
 		return errors.New("days cannot be negative")
 	}
 
-	if r.Days > MAX_BORROW_DAYS {
-		return errors.New("days cannot exceed maximum borrow limit")
-	}
-
 	return nil
 }
 
@@ -104,12 +90,12 @@ func (r ReturnBookRequest) Validate() error {
 }
 
 type BookHandler struct {
-	queries    QuerierWithTx
-	txBeginner TxBeginner
+	queries QuerierWithTx
+	pool    *pgxpool.Pool
 }
 
-func NewBookHandler(queries QuerierWithTx, txBeginner TxBeginner) *BookHandler {
-	return &BookHandler{queries: queries, txBeginner: txBeginner}
+func NewBookHandler(queries QuerierWithTx, pool *pgxpool.Pool) *BookHandler {
+	return &BookHandler{queries: queries, pool: pool}
 }
 
 // FetchBooks godoc
@@ -118,19 +104,11 @@ func NewBookHandler(queries QuerierWithTx, txBeginner TxBeginner) *BookHandler {
 // @Tags books
 // @Accept json
 // @Produce json
-// @Param page query int false "Page number (default: 1)"
-// @Param size query int false "Number of books per page (default: 10, maximum: 100)"
 // @Success 200 {array} models.BookResponse
 // @Failure 500 {object} models.ErrorResponse
 // @Router /books [get]
 func (h *BookHandler) FetchBooks(w http.ResponseWriter, r *http.Request) {
-	page, size := parsePageAndSize(r)
-
-	books, err := h.queries.ListBooks(r.Context(), db.ListBooksParams{
-		Limit:  size,
-		Offset: (page - 1) * size,
-	})
-
+	books, err := h.queries.ListBooks(r.Context())
 	if err != nil {
 		log.Printf("Unable to list books: %v", err)
 		writeError(w, http.StatusInternalServerError, "Internal server error")
@@ -192,7 +170,9 @@ func (h *BookHandler) FetchBookByID(w http.ResponseWriter, r *http.Request) {
 func (h *BookHandler) CreateBook(w http.ResponseWriter, r *http.Request) {
 	var req CreateBookRequest
 
-	if !decodeJSON(w, r, &req) {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		log.Printf("Unable to decode request body: %v", err)
+		writeError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
 	if err := req.Validate(); err != nil {
@@ -279,7 +259,9 @@ func (h *BookHandler) UpdateBook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req UpdateBookRequest
-	if !decodeJSON(w, r, &req) {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		log.Printf("Unable to decode request body: %v", err)
+		writeError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
 
@@ -327,7 +309,9 @@ func (h *BookHandler) UpdateBook(w http.ResponseWriter, r *http.Request) {
 // @Router /books/borrow [post]
 func (h *BookHandler) BorrowBook(w http.ResponseWriter, r *http.Request) {
 	var req BorrowBookRequest
-	if !decodeJSON(w, r, &req) {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		log.Printf("Unable to decode request body: %v", err)
+		writeError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
 
@@ -339,7 +323,7 @@ func (h *BookHandler) BorrowBook(w http.ResponseWriter, r *http.Request) {
 	if req.Days == 0 {
 		req.Days = 14
 	}
-	tx, err := h.txBeginner.BeginTx(r.Context(), pgx.TxOptions{})
+	tx, err := h.pool.BeginTx(r.Context(), pgx.TxOptions{})
 	if err != nil {
 		log.Printf("Unable to start transaction: %v", err)
 		writeError(w, http.StatusInternalServerError, "Internal server error")
@@ -430,7 +414,9 @@ func (h *BookHandler) BorrowBook(w http.ResponseWriter, r *http.Request) {
 func (h *BookHandler) ReturnBook(w http.ResponseWriter, r *http.Request) {
 	var req ReturnBookRequest
 
-	if !decodeJSON(w, r, &req) {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		log.Printf("Unable to decode request body: %v", err)
+		writeError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
 
@@ -439,7 +425,7 @@ func (h *BookHandler) ReturnBook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tx, err := h.txBeginner.BeginTx(r.Context(), pgx.TxOptions{})
+	tx, err := h.pool.BeginTx(r.Context(), pgx.TxOptions{})
 	if err != nil {
 		log.Printf("Unable to start transaction: %v", err)
 		writeError(w, http.StatusInternalServerError, "Internal server error")
